@@ -6,9 +6,13 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build-windows:
-    runs-on: windows-latest
+    name: Build ${{ matrix.app-name }}
+    runs-on: windows-2025
 
     strategy:
       fail-fast: false
@@ -29,6 +33,11 @@ jobs:
             main-class: by.bsu.imageproc.Launcher
             description: "Thresholding and order-statistic filters"
 
+          - project: lab4-rasterization
+            app-name: Rasterization
+            main-class: rasterlab.MainApp
+            description: "Basic rasterization algorithms"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,12 +47,89 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+
+      - name: Check project directory
+        shell: pwsh
+        run: |
+          $project = "${{ matrix.project }}"
+
+          if (-not (Test-Path "$project\build.gradle")) {
+            throw "Gradle project not found: $project"
+          }
+
+      - name: Configure WiX Toolset
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem `
+            "C:\Program Files (x86)" `
+            -Directory `
+            -Filter "WiX Toolset v3*" |
+            Select-Object -First 1
+
+          if (-not $wix) {
+            throw "WiX Toolset 3 is not installed"
+          }
+
+          $wixBin = Join-Path $wix.FullName "bin"
+
+          if (-not (Test-Path "$wixBin\candle.exe")) {
+            throw "WiX candle.exe not found"
+          }
+
+          if (-not (Test-Path "$wixBin\light.exe")) {
+            throw "WiX light.exe not found"
+          }
+
+          $wixBin >> $env:GITHUB_PATH
 
       - name: Run tests
-        run: .\gradlew.bat :${{ matrix.project }}:clean :${{ matrix.project }}:test
+        shell: pwsh
+        run: |
+          .\gradlew.bat `
+            :${{ matrix.project }}:clean `
+            :${{ matrix.project }}:test `
+            --no-daemon
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tests failed"
+          }
 
       - name: Build application distribution
-        run: .\gradlew.bat :${{ matrix.project }}:installDist
+        shell: pwsh
+        run: |
+          .\gradlew.bat `
+            :${{ matrix.project }}:installDist `
+            --no-daemon
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Distribution build failed"
+          }
+
+      - name: Check application JAR
+        shell: pwsh
+        run: |
+          $project = "${{ matrix.project }}"
+          $lib = "$project\build\install\$project\lib"
+          $jar = "$lib\$project-1.0.0.jar"
+
+          if (-not (Test-Path $jar)) {
+            throw "Application JAR not found: $jar"
+          }
+
+          $mainClass = "${{ matrix.main-class }}"
+          $classFile = $mainClass.Replace(".", "/") + ".class"
+          $entries = jar tf $jar
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to read application JAR"
+          }
+
+          if ($entries -notcontains $classFile) {
+            throw "Main class not found: $mainClass"
+          }
+
+          Write-Host "Application JAR verified: $jar"
 
       - name: Create Windows installer
         shell: pwsh
@@ -51,7 +137,11 @@ jobs:
           $project = "${{ matrix.project }}"
           $lib = "$project\build\install\$project\lib"
           $dest = "$project\build\jpackage"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+
+          New-Item `
+            -ItemType Directory `
+            -Force `
+            -Path $dest | Out-Null
 
           jpackage `
             --type exe `
@@ -63,11 +153,41 @@ jobs:
             --dest $dest `
             --description "${{ matrix.description }}" `
             --vendor "BSU" `
+            --add-modules ALL-MODULE-PATH `
             --win-menu `
-            --win-shortcut
+            --win-shortcut `
+            --win-dir-chooser `
+            --win-per-user-install
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "EXE packaging failed"
+          }
+
+      - name: Verify Windows installer
+        shell: pwsh
+        run: |
+          $project = "${{ matrix.project }}"
+          $appName = "${{ matrix.app-name }}"
+          $exe = "$project\build\jpackage\$appName-1.0.0.exe"
+
+          if (-not (Test-Path $exe)) {
+            throw "Windows installer not found: $exe"
+          }
+
+          $file = Get-Item $exe
+
+          if ($file.Length -le 0) {
+            throw "Windows installer is empty"
+          }
+
+          Write-Host "EXE successfully created:"
+          Write-Host $file.FullName
+          Write-Host "Size: $($file.Length) bytes"
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.app-name }}-Windows
           path: ${{ matrix.project }}/build/jpackage/*.exe
+          if-no-files-found: error
+          retention-days: 90
