@@ -38,6 +38,16 @@ jobs:
             main-class: rasterlab.MainApp
             description: "Basic rasterization algorithms"
 
+          - project: lab5-clipping
+            app-name: Clipping
+            main-class: by.bsu.clipping.Launcher
+            description: "Line and polygon clipping algorithms"
+
+          - project: lab6-java
+            app-name: ThreeDimensionalGraphics
+            main-class: lab6.Main
+            description: "3D transformations and orthographic projections"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -88,7 +98,7 @@ jobs:
         run: |
           .\gradlew.bat `
             :${{ matrix.project }}:clean `
-            :${{ matrix.project }}:test `
+            :${{ matrix.project }}:check `
             --no-daemon
 
           if ($LASTEXITCODE -ne 0) {
